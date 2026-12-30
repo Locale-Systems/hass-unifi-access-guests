@@ -232,13 +232,15 @@ async def test_all_day_event_runs_local_midnight_to_midnight(
     assert visitor["end_time"] == int(datetime(2026, 11, 7, tzinfo=tz).timestamp())
 
 
+@pytest.mark.parametrize("pin_field", ["never", "null"])
 @pytest.mark.parametrize(
     ("revoked", "removal_fails"), [(False, False), (True, False), (True, True)]
 )
 async def test_recurring_event_is_one_visitor_that_rolls(
     hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry,
-    frozen: FrozenDateTimeFactory, revoked: bool, removal_fails: bool,
+    frozen: FrozenDateTimeFactory, revoked: bool, removal_fails: bool, pin_field: str,
 ) -> None:
+    access.pin_field = pin_field
     first, second = NOW + timedelta(days=1), NOW + timedelta(days=8)
     calendar.events = [
         event("Cleaner", start, uid="r1", recurrence_id=f"occ{n}",
@@ -269,7 +271,8 @@ async def test_recurring_event_is_one_visitor_that_rolls(
     assert [c[:2] for c in access.calls] == [
         ("GET", "visitors"),
         ("PUT", f"visitors/{vid}"),
-        ("DELETE", f"visitors/{vid}/pin_codes"),
+        # Nothing to remove when the controller shows it's already gone.
+        *([] if revoked and pin_field == "null" else [("DELETE", f"visitors/{vid}/pin_codes")]),
         ("PUT", f"visitors/{vid}/pin_codes"),
     ]
     assert hass.states.get(VISITS).attributes["errors"] == []
@@ -278,6 +281,83 @@ async def test_recurring_event_is_one_visitor_that_rolls(
     access.calls.clear()
     await resync(hass, config_entry)
     assert [c[:2] for c in access.calls] == [("GET", "visitors")]
+
+
+@pytest.mark.parametrize("lost", [True, False])
+async def test_visitor_from_an_older_version_gets_its_pin_again_once(
+    hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry, lost: bool
+) -> None:
+    access.pin_field = "never"  # the marker alone must be enough
+    calendar.events = [event("Jane Doe", NOW + timedelta(days=1), uid="e1",
+                             description="PIN: 4821")]
+    await setup(hass, config_entry)
+    [(vid, visitor)] = access.visitors.items()
+    group = visitor["resources"]
+    # As v0.1.0 left it: no ":pin1" in the marker, and perhaps no PIN.
+    assert ":pin1]" in visitor["remarks"]
+    visitor["remarks"] = visitor["remarks"].replace(":pin1]", "]")
+    if lost:
+        access.pins.clear()
+
+    await resync(hass, config_entry)
+    assert list(access.visitors) == [vid]
+    assert access.pins == {vid: "4821"}
+    assert visitor["resources"] == group
+
+    access.calls.clear()
+    await resync(hass, config_entry)
+    assert [c[:2] for c in access.calls] == [("GET", "visitors")]
+
+
+@pytest.mark.parametrize("pin_field", ["null", "omit"])
+async def test_missing_pin_is_issued_again(
+    hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry,
+    pin_field: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    access.pin_field = pin_field
+    calendar.events = [
+        event("Jane Doe", NOW + timedelta(days=1), uid="e1", description="PIN: 4821"),
+        event("Sam Lee", NOW + timedelta(days=2), uid="e2", description="PIN: 7777"),
+        event("No Pin", NOW + timedelta(days=2), uid="e3"),
+    ]
+    await setup(hass, config_entry)
+    ids = {v["first_name"]: k for k, v in access.visitors.items()}
+    assert access.pins == {ids["Jane"]: "4821", ids["Sam"]: "7777"}
+
+    # Something on the controller drops Jane's PIN while her visit is upcoming.
+    del access.pins[ids["Jane"]]
+    access.calls.clear()
+    await resync(hass, config_entry)
+    assert access.pins == {ids["Jane"]: "4821", ids["Sam"]: "7777"}
+    assert [c[:2] for c in access.calls] == [
+        ("GET", "visitors"),
+        ("PUT", f"visitors/{ids['Jane']}"),
+        ("PUT", f"visitors/{ids['Jane']}/pin_codes"),
+    ]
+    assert "had no PIN for Jane Doe; issued it again" in caplog.text
+    assert "4821" not in caplog.text
+    assert notifications(hass) == {}
+
+    access.calls.clear()
+    await resync(hass, config_entry)
+    assert [c[:2] for c in access.calls] == [("GET", "visitors")]
+
+
+async def test_pin_that_never_sticks_is_reported(
+    hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry
+) -> None:
+    calendar.events = [event("Jane Doe", NOW + timedelta(days=1), uid="e1",
+                             description="PIN: 4821")]
+    await setup(hass, config_entry)
+    access.pins.clear()
+    await resync(hass, config_entry)
+    assert notifications(hass) == {}
+    access.pins.clear()
+    await resync(hass, config_entry)
+    [note] = notifications(hass).values()
+    assert "accepted it but still shows none" in note["message"]
+    await resync(hass, config_entry)  # this time it stuck
+    assert notifications(hass) == {}
 
 
 async def test_pin_refused_on_the_next_occurrence_cancels_and_retries(

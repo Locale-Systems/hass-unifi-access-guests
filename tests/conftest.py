@@ -65,6 +65,9 @@ class FakeAccess:
         self.fail: dict[str, int | str] = {}
         # Refuse a PIN another visitor holds (the controller's assumed rule).
         self.unique_pins = True
+        # How the visitor list shows a visitor without a PIN: "null", "omit"
+        # (no field), or "never" (no field for anyone).
+        self.pin_field = "null"
         # Set to "UniFi Network" or "UniFi Protect" to make the token a UniFi
         # OS key: that app's integration API accepts it (Access still 401s).
         self.os_key_for: str | None = None
@@ -176,6 +179,13 @@ class FakeAccess:
             page = int(url.query.get("page_num", 1))
             size = int(url.query.get("page_size", 25))
             items = list(self.visitors.values())[(page - 1) * size : page * size]
+            if self.pin_field != "never" and "pin_code" in url.query.getall("expand[]", []):
+                items = [
+                    {**v, "pin_code": {"token": f"hash-of-{v['id']}"}} if v["id"] in self.pins
+                    else {**v, "pin_code": None} if self.pin_field == "null"
+                    else v
+                    for v in items
+                ]
             return self._ok(method, url, items)
         if path == "visitors" and method == "POST":
             visitor_id = self.add_visitor(**{k: v for k, v in data.items() if k != "resources"})

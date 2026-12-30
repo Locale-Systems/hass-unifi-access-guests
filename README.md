@@ -32,8 +32,8 @@ Each guest's visitor holds one window at a time: the occurrence that's open
 now, or the next one (merged with any occurrences that overlap or touch it).
 When it ends, the next pass moves the same visitor on to the following
 occurrence and issues its PIN again, because Access revokes a visitor's
-credentials when the visit ends. The controller never holds time the calendar doesn't
-show, so a biweekly or irregular series works as well as a weekly one.
+credentials when the visit ends. The controller never holds time the calendar
+doesn't show, so a biweekly or irregular series works as well as a weekly one.
 
 The controller enforces each window. If Home Assistant is down when a visit
 ends, the guest still loses access on time; the cost of downtime is that the
@@ -46,6 +46,9 @@ Every 5 minutes by default, or when you press **Sync now**:
 - creates a visitor for each new guest within the sync horizon (30 days by default);
 - updates the visitor when its window moves on, an event moves or is renamed,
   or someone edits the visitor in UniFi Access (the calendar wins);
+- issues a guest's PIN again if Access no longer shows one for their visitor
+  (logged as a warning; if it still shows none on the next pass, a
+  notification says so);
 - treats a changed PIN as a new guest: the old visitor is cancelled, a new one created;
 - **cancels** the visit when the guest's events are removed, if it hasn't
   ended: the visitor shows as Cancelled in Access, and its PIN is removed;
@@ -154,6 +157,9 @@ below) found:
 
 Still to check:
 
+- that the visitor list shows whether a visitor has a PIN, whether a PIN
+  survives the end of its visit, and that it can be issued again after the
+  visitor moves on (the probe checks all three);
 - a repeating event, and two events with the same PIN, as one visitor that
   moves on after each visit (in Home Assistant);
 - that the PIN is refused at a door the visitor wasn't given (needs a

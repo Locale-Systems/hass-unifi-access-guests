@@ -64,12 +64,13 @@ async def test_happy_path(client: AccessClient, access: FakeAccess) -> None:
     clock = Clock()
     steps = await run(client, door_check=door_check, clock=clock)
     assert [(s.name.split(" ")[0], s.verdict) for s in steps] == [
-        ("Create", "PASS"), ("Set,", "PASS"), ("Give", "PASS"), ("Visitor", "INFO"),
-        ("Move", "PASS"), ("An", "PASS"), ("The", "PASS"), ("Delete", "PASS"),
+        ("Create", "PASS"), ("Set,", "PASS"), ("The", "PASS"), ("Give", "PASS"),
+        ("Visitor", "INFO"), ("Move", "PASS"), ("Issue", "PASS"), ("An", "PASS"), ("The", "PASS"), ("Delete", "PASS"),
         ("Deleting", "PASS"),
     ]
-    assert "CODE_SYSTEM_ERROR" in steps[2].detail
-    assert "a different PIN on the same visitor was accepted" in steps[2].detail
+    assert steps[2].detail == "with a PIN: shown; after removing it: none"
+    assert "CODE_SYSTEM_ERROR" in steps[3].detail
+    assert "a different PIN on the same visitor was accepted" in steps[3].detail
     assert access.door_groups == {}
     assert checked and checked[0][0] == PIN
     # It waited for visitor 1's window to open, then for visitor 3's to end.
@@ -98,7 +99,7 @@ async def test_without_a_terminal_the_door_check_is_skipped(
 ) -> None:
     clock = Clock()
     steps = await run(client, clock=clock)
-    assert steps[3].verdict == "SKIP"
+    assert steps[4].verdict == "SKIP"
     assert clock.slept[0] > 60  # straight to visitor 3's wait
 
 
@@ -107,9 +108,34 @@ async def test_duplicate_pin_accepted_is_a_failure(
 ) -> None:
     access.unique_pins = False
     steps = await run(client)
-    assert steps[2].verdict == "FAIL"
-    assert "ACCEPTED" in steps[2].detail
+    assert steps[3].verdict == "FAIL"
+    assert "ACCEPTED" in steps[3].detail
     assert access.visitors == {}
+
+
+async def test_pin_revoked_when_the_visit_ends(client: AccessClient, access: FakeAccess) -> None:
+    class Revoking(Clock):
+        async def sleep(self, seconds: float) -> None:
+            await super().sleep(seconds)
+            access.pins.clear()
+
+    steps = await run(client, clock=Revoking())
+    s = step_named(steps, "Issue a visitor's PIN again after its visit ended and it moved on")
+    assert s.verdict == "PASS"
+    assert s.detail == (
+        "PIN before the visit: shown; after it ended: none; after moving: none; "
+        "issued again: shown"
+    )
+
+
+async def test_controller_that_does_not_report_pins(
+    client: AccessClient, access: FakeAccess
+) -> None:
+    access.pin_field = "never"
+    steps = await run(client)
+    s = step_named(steps, "The visitor list shows whether a visitor has a PIN")
+    assert s.verdict == "FAIL"
+    assert "not reported" in s.detail
 
 
 async def test_times_in_another_format_fail_step_one(
