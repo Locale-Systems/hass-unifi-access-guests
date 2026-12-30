@@ -14,7 +14,8 @@ One visitor stands for a *guest*, not an event. Events group by:
 
 Each guest's visitor holds a rolling window: the occurrence that is open now,
 or the next one, merged with any occurrences that overlap or touch it. When it
-ends, the next pass moves the same visitor on to the following occurrence.
+ends, the next pass moves the same visitor on to the following occurrence and
+issues its PIN again, since Access revokes credentials when a visit ends.
 The controller never holds more than one window, so it never grants time the
 calendar doesn't show.
 
@@ -147,6 +148,9 @@ class Update:
     send_doors: bool
     # The visitor was retired (cancelled, PIN removed) and is being revived.
     revive: bool
+    # Its visit is over, and Access revokes a visitor's credentials when the
+    # visit ends: the PIN has to be issued again for the next window.
+    ended: bool = False
 
 
 @dataclass(slots=True)
@@ -374,6 +378,7 @@ def plan(
                     spec=spec,
                     send_doors=marker.doors != spec.doors_digest(),
                     revive=cancelled,
+                    ended=visitor.end_time is None or visitor.end_time <= now,
                 )
             )
         else:

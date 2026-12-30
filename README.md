@@ -30,8 +30,9 @@ A PIN can belong to only one visitor, so events are grouped into guests:
 
 Each guest's visitor holds one window at a time: the occurrence that's open
 now, or the next one (merged with any occurrences that overlap or touch it).
-When it ends, the next pass moves the same visitor, and its PIN, on to the
-following occurrence. The controller never holds time the calendar doesn't
+When it ends, the next pass moves the same visitor on to the following
+occurrence and issues its PIN again, because Access revokes a visitor's
+credentials when the visit ends. The controller never holds time the calendar doesn't
 show, so a biweekly or irregular series works as well as a weekly one.
 
 The controller enforces each window. If Home Assistant is down when a visit

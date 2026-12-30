@@ -232,9 +232,12 @@ async def test_all_day_event_runs_local_midnight_to_midnight(
     assert visitor["end_time"] == int(datetime(2026, 11, 7, tzinfo=tz).timestamp())
 
 
+@pytest.mark.parametrize(
+    ("revoked", "removal_fails"), [(False, False), (True, False), (True, True)]
+)
 async def test_recurring_event_is_one_visitor_that_rolls(
     hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry,
-    frozen: FrozenDateTimeFactory,
+    frozen: FrozenDateTimeFactory, revoked: bool, removal_fails: bool,
 ) -> None:
     first, second = NOW + timedelta(days=1), NOW + timedelta(days=8)
     calendar.events = [
@@ -251,14 +254,68 @@ async def test_recurring_event_is_one_visitor_that_rolls(
     assert visit["later_occurrences"] == 1
 
     # After the first occurrence ends, the same visitor moves to the second
-    # and keeps its PIN: no new visitor, no PIN request.
+    # and its PIN is issued again: Access revokes credentials when a visit
+    # ends, whether or not it has done so by the time of this pass.
+    if revoked:
+        access.pins.clear()
+    if removal_fails:
+        access.fail["DELETE pin_codes"] = "code"
     frozen.move_to(first + timedelta(hours=3))
     access.calls.clear()
     await resync(hass, config_entry)
     assert list(access.visitors) == [vid]
     assert access.visitors[vid]["start_time"] == int(second.timestamp())
     assert access.pins == {vid: "4821"}
+    assert [c[:2] for c in access.calls] == [
+        ("GET", "visitors"),
+        ("PUT", f"visitors/{vid}"),
+        ("DELETE", f"visitors/{vid}/pin_codes"),
+        ("PUT", f"visitors/{vid}/pin_codes"),
+    ]
+    assert hass.states.get(VISITS).attributes["errors"] == []
+
+    # Once: the next pass has nothing to do.
+    access.calls.clear()
+    await resync(hass, config_entry)
+    assert [c[:2] for c in access.calls] == [("GET", "visitors")]
+
+
+async def test_pin_refused_on_the_next_occurrence_cancels_and_retries(
+    hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry,
+    frozen: FrozenDateTimeFactory,
+) -> None:
+    first, second = NOW + timedelta(days=1), NOW + timedelta(days=8)
+    calendar.events = [
+        event("Jane Doe", start, uid="r1", recurrence_id=f"occ{n}", description="PIN: 4821")
+        for n, start in enumerate((first, second))
+    ]
+    await setup(hass, config_entry)
+    [vid] = access.visitors
+    frozen.move_to(first + timedelta(hours=3))
+    access.fail["PUT pin_codes"] = "code"
+    await resync(hass, config_entry)
+    # Never left live and looking right without its PIN.
+    assert access.visitors[vid]["status"] == "CANCELLED"
+    assert len(hass.states.get(VISITS).attributes["errors"]) == 1
+
+    await resync(hass, config_entry)
+    assert access.visitors[vid]["status"] == "UPCOMING"
+    assert access.pins == {vid: "4821"}
+
+
+async def test_moving_a_visit_that_has_not_ended_leaves_its_pin_alone(
+    hass: HomeAssistant, access: FakeAccess, calendar: FakeCalendar, config_entry
+) -> None:
+    calendar.events = [event("Jane Doe", NOW + timedelta(days=1), uid="e1",
+                             description="PIN: 4821")]
+    await setup(hass, config_entry)
+    [vid] = access.visitors
+    calendar.events = [event("Jane Doe", NOW + timedelta(days=2), uid="e1",
+                             description="PIN: 4821")]
+    access.calls.clear()
+    await resync(hass, config_entry)
     assert [c[:2] for c in access.calls] == [("GET", "visitors"), ("PUT", f"visitors/{vid}")]
+    assert access.pins == {vid: "4821"}
 
 
 async def test_same_pin_on_separate_events_shares_a_visitor(

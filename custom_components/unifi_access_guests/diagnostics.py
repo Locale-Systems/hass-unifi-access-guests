@@ -53,6 +53,7 @@ async def async_get_config_entry_diagnostics(
                     "key": u.spec.key,
                     "send_doors": u.send_doors,
                     "revive": u.revive,
+                    "ended": u.ended,
                 }
                 for u in work.updates
             ],

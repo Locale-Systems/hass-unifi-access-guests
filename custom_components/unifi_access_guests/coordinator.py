@@ -246,10 +246,13 @@ class GuestsCoordinator(DataUpdateCoordinator[SyncResult]):
             except AccessError as err:
                 result.errors.append(_spec_error(spec, "update the visit", err))
                 continue
-            if update.revive and spec.pin and not await self._set_pin_or_cancel(
-                update.visitor.id, spec, result
-            ):
-                continue
+            if spec.pin and (update.revive or update.ended):
+                if not update.revive:
+                    # Whether the controller takes a PIN the visitor still
+                    # holds is untested; remove, then set, is proven.
+                    await remove_pin(self.client, update.visitor)
+                if not await self._set_pin_or_cancel(update.visitor.id, spec, result):
+                    continue
             result.updated += 1
             result.visits.append(_summary(spec))
             if update.send_doors:
@@ -353,6 +356,16 @@ class GuestsCoordinator(DataUpdateCoordinator[SyncResult]):
         return f"{DOMAIN}_{self.config_entry.entry_id}_{key}"
 
 
+async def remove_pin(client: AccessClient, visitor: Visitor) -> None:
+    """Remove a live visitor's PIN, best effort: it may not have one."""
+    try:
+        await client.set_visitor_pin(visitor.id, None)
+    except AccessAuthError:
+        raise
+    except AccessError as err:
+        _LOGGER.debug("PIN removal for visitor %s: %s", visitor.id, err)
+
+
 async def retire(client: AccessClient, visitor: Visitor) -> None:
     """Retire a guest's visitor: remove its PIN, then cancel the visit.
 
@@ -362,12 +375,7 @@ async def retire(client: AccessClient, visitor: Visitor) -> None:
     revokes access. The visitor and its door group are kept, so the guest
     can be revived.
     """
-    try:
-        await client.set_visitor_pin(visitor.id, None)
-    except AccessAuthError:
-        raise
-    except AccessError as err:
-        _LOGGER.debug("PIN removal for visitor %s: %s", visitor.id, err)
+    await remove_pin(client, visitor)
     await client.cancel_visitor(visitor.id)
 
 
