@@ -27,6 +27,7 @@ async def async_get_config_entry_diagnostics(
             "start_time": v.start_time,
             "end_time": v.end_time,
             "status": v.status,
+            "has_pin": v.has_pin,
             "remarks": v.remarks,
         }
 
@@ -53,6 +54,8 @@ async def async_get_config_entry_diagnostics(
                     "key": u.spec.key,
                     "send_doors": u.send_doors,
                     "revive": u.revive,
+                    "renew_pin": u.renew_pin,
+                    "pin_missing": u.pin_missing,
                 }
                 for u in work.updates
             ],

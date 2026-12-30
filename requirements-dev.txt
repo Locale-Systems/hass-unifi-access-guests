@@ -9,3 +9,8 @@
 pytest
 pytest-asyncio
 pytest-homeassistant-custom-component==0.13.371
+# The harness patches habluetooth but doesn't pin it, and newer releases drop
+# what it patches, so every test errors in setup. This is the version
+# homeassistant 2026.10.0 itself requires (components/bluetooth/manifest.json);
+# move it together with the harness.
+habluetooth==7.1.2

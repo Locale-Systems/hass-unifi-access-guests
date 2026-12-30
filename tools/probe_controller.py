@@ -171,6 +171,22 @@ async def run(
         say(f"    {s.verdict}: {s.detail}")
         pin_on_a = s.verdict == "PASS"
 
+        # 2b. The sync issues a PIN again when the list shows none.
+        s = step("The visitor list shows whether a visitor has a PIN")
+        if not pin_on_a:
+            s.detail = "skipped: the first visitor has no PIN"
+        else:
+            try:
+                with_pin = await pin_state(client, a_id)
+                await client.set_visitor_pin(a_id, None)
+                without = await pin_state(client, a_id)
+                await client.set_visitor_pin(a_id, pin)
+                s.verdict = "PASS" if (with_pin, without) == ("shown", "none") else "FAIL"
+                s.detail = f"with a PIN: {with_pin}; after removing it: {without}"
+            except AccessError as err:
+                s.verdict, s.detail = "FAIL", str(err)
+        say(f"    {s.verdict}: {s.detail}")
+
         # 3. A PIN another visitor holds.
         s = step("Give a second visitor the same PIN (expect a refusal)")
         if not pin_on_a:
@@ -237,6 +253,12 @@ async def run(
             s.verdict, s.detail = "FAIL", f"create refused: {err}"
             say(f"    FAIL: {s.detail}")
         else:
+            c_pin = f"{(int(pin) + 2) % 10 ** len(pin):0{len(pin)}d}"
+            try:
+                await client.set_visitor_pin(c_id, c_pin)
+                pin_before = await pin_state(client, c_id)
+            except AccessError as err:
+                pin_before = f"refused ({err})"
             wait = c.end - int(now()) + 15
             say(f"    window {when(c.start)} to {when(c.end)}; waiting {max(wait, 0)}s for it to end")
             if wait > 0:
@@ -265,6 +287,27 @@ async def run(
                     s.verdict, s.detail = "FAIL", "update accepted but the window did not move"
             except AccessError as err:
                 s.verdict, s.detail = "FAIL", f"update refused: {err}"
+            say(f"    {s.verdict}: {s.detail}")
+
+            # 5a. Whether the PIN outlives the visit, and issuing it again.
+            s = step("Issue a visitor's PIN again after its visit ended and it moved on")
+            if not moved:
+                s.detail = "skipped: the update did not go through"
+            else:
+                try:
+                    at_end = "unknown" if ended is None else pin_shown(ended)
+                    on_move = await pin_state(client, c_id)
+                    if on_move != "none":
+                        await client.set_visitor_pin(c_id, None)
+                    await client.set_visitor_pin(c_id, c_pin)
+                    again = await pin_state(client, c_id)
+                    s.verdict = "FAIL" if again == "none" else "PASS"
+                    s.detail = (
+                        f"PIN before the visit: {pin_before}; after it ended: {at_end}; "
+                        f"after moving: {on_move}; issued again: {again}"
+                    )
+                except AccessError as err:
+                    s.verdict, s.detail = "FAIL", str(err)
             say(f"    {s.verdict}: {s.detail}")
 
             # 5b. The controller turns the doors sent into a door group per
@@ -320,6 +363,17 @@ async def run(
                 s.detail += "; delete them in the Access app"
         say(f"    {s.verdict}: {s.detail}")
     return steps
+
+
+def pin_shown(visitor: Visitor) -> str:
+    """What a visitor read back says of its PIN."""
+    return {True: "shown", False: "none", None: "not reported"}[visitor.has_pin]
+
+
+async def pin_state(client: AccessClient, visitor_id: str) -> str:
+    """What the visitor list says now of a visitor's PIN."""
+    visitor = await find(client, visitor_id)
+    return "visitor not found" if visitor is None else pin_shown(visitor)
 
 
 def door_groups_of(visitor: Visitor) -> set[str]:

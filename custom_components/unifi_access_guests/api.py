@@ -34,6 +34,8 @@ UNIFI_OS_KEY_PROBES = (
     ("UniFi Protect", "/proxy/protect/integration/v1/meta/info"),
 )
 
+# The parts of a visitor the list must include: its door group and its PIN.
+VISITOR_EXPAND = ("resource", "pin_code")
 # The visitor list is paged. 100 keeps a household's list to one request.
 PAGE_SIZE = 100
 # A guard against a server that ignores page_num and returns page 1 forever.
@@ -91,6 +93,17 @@ class Visitor:
             for r in self.raw.get("resources") or []
             if isinstance(r, dict) and r.get("type") == "door_group" and r.get("id")
         }
+
+    @property
+    def has_pin(self) -> bool | None:
+        """Whether the controller holds a PIN for it; None if it doesn't say.
+
+        ``pin_code`` holds a hash of the PIN, never the PIN; don't log it.
+        """
+        if "pin_code" not in self.raw:
+            return None
+        pin = self.raw["pin_code"]
+        return bool(pin.get("token") if isinstance(pin, dict) else pin)
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> Visitor:
@@ -184,7 +197,11 @@ class AccessClient:
             data = await self._request(
                 "GET",
                 VISITORS_PATH,
-                params={"page_num": page, "page_size": PAGE_SIZE},
+                params=[
+                    ("page_num", str(page)),
+                    ("page_size", str(PAGE_SIZE)),
+                    *(("expand[]", part) for part in VISITOR_EXPAND),
+                ],
             )
             items = data or []
             visitors.extend(Visitor.from_api(item) for item in items)
@@ -246,7 +263,7 @@ class AccessClient:
         path: str,
         *,
         json: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
+        params: dict[str, Any] | list[tuple[str, str]] | None = None,
     ) -> Any:
         url = f"{self._base}{path}"
         _LOGGER.debug("%s %s", method, path)

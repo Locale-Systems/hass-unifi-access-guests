@@ -14,7 +14,9 @@ One visitor stands for a *guest*, not an event. Events group by:
 
 Each guest's visitor holds a rolling window: the occurrence that is open now,
 or the next one, merged with any occurrences that overlap or touch it. When it
-ends, the next pass moves the same visitor on to the following occurrence.
+ends, the next pass moves the same visitor on to the following occurrence and
+issues its PIN again, since Access revokes credentials when a visit ends. A
+PIN the controller no longer shows is issued again too, whatever removed it.
 The controller never holds more than one window, so it never grants time the
 calendar doesn't show.
 
@@ -30,7 +32,11 @@ group behind (LOC-304, probe runs 2-5). So:
 
 Each managed visitor carries a marker in its ``remarks`` field::
 
-    ha-guests:v2:<entry id>:<guest key>:<spec digest>:<doors digest>
+    ha-guests:v2:<entry id>:<guest key>:<spec digest>:<doors digest>[:pin1]
+
+``pin1`` says the PIN was issued by a version that issues it again for every
+window. v0.1.0 didn't, so a visitor it moved on may have lost its PIN; one
+without ``pin1`` has its PIN issued again once.
 
 The marker is the only link between a visitor and its guest, and it lives on
 the controller, so a reinstalled Home Assistant (or lost storage) still finds
@@ -56,6 +62,7 @@ MARKER_PREFIX = "ha-guests:v2"
 _MARKER_RE = re.compile(
     rf"{re.escape(MARKER_PREFIX)}:(?P<entry>[0-9A-Za-z]+)"
     r":(?P<key>[0-9a-f]{16}):(?P<spec>[0-9a-f]{8}):(?P<doors>[0-9a-f]{8})"
+    r"(?P<pin>:pin1)?"
 )
 # A cancelled visit (DELETE ?is_force=false): how a guest is retired.
 CANCELLED = "CANCELLED"
@@ -135,6 +142,8 @@ class Marker:
     key: str
     spec: str
     doors: str
+    # The PIN was issued by a version that issues it for every window.
+    pin_issued: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +156,12 @@ class Update:
     send_doors: bool
     # The visitor was retired (cancelled, PIN removed) and is being revived.
     revive: bool
+    # A live visitor whose PIN is or may be gone, so it is issued again: the
+    # controller shows none, its visit is over (Access revokes credentials
+    # when a visit ends), or v0.1.0 made it.
+    renew_pin: bool = False
+    # The controller shows no PIN for it, though the guest has one.
+    pin_missing: bool = False
 
 
 @dataclass(slots=True)
@@ -282,6 +297,7 @@ def make_remarks(entry_id: str, spec: VisitSpec) -> str:
     """Remarks text carrying the marker for ``spec``."""
     marker = (
         f"{MARKER_PREFIX}:{entry_id}:{spec.key}:{spec.spec_digest()}:{spec.doors_digest()}"
+        f"{':pin1' if spec.pin else ''}"
     )
     return f"{REMARKS_TEXT} [{marker}]"
 
@@ -292,7 +308,11 @@ def parse_marker(remarks: str) -> Marker | None:
     if not match:
         return None
     return Marker(
-        entry_id=match["entry"], key=match["key"], spec=match["spec"], doors=match["doors"]
+        entry_id=match["entry"],
+        key=match["key"],
+        spec=match["spec"],
+        doors=match["doors"],
+        pin_issued=match["pin"] is not None,
     )
 
 
@@ -345,6 +365,9 @@ def plan(
     outside what ``desired`` can speak for.
     """
     result = Plan()
+    # A visitor without a pin_code field has no PIN only if the controller
+    # sends that field for others; otherwise it just doesn't say.
+    reports_pins = any(v.has_pin is not None for v in visitors)
     wanted = {spec.key: spec for spec in desired if spec.end > now}
     seen: set[str] = set()
 
@@ -367,13 +390,25 @@ def plan(
                 result.retires.append(visitor)
             continue
         seen.add(marker.key)
-        if cancelled or marker.spec != spec.spec_digest() or _drifted(visitor, spec):
+        ended = visitor.end_time is None or visitor.end_time <= now
+        pin_missing = spec.pin is not None and reports_pins and not visitor.has_pin
+        renew_pin = pin_missing or (
+            spec.pin is not None and (ended or not marker.pin_issued)
+        )
+        if (
+            cancelled
+            or renew_pin
+            or marker.spec != spec.spec_digest()
+            or _drifted(visitor, spec)
+        ):
             result.updates.append(
                 Update(
                     visitor=visitor,
                     spec=spec,
                     send_doors=marker.doors != spec.doors_digest(),
                     revive=cancelled,
+                    renew_pin=renew_pin and not cancelled,
+                    pin_missing=pin_missing and not cancelled,
                 )
             )
         else:
